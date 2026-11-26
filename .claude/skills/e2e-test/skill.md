@@ -6660,6 +6660,10 @@ return {
   - Focused guard: `scripts/check_thumbnail_publication.py` exercises native JPEG/WebP/PNG parent deletion, 40 concurrent writers, failed partial output, missing stat, and gradient-filter fallback calls; `scripts/check_mutable_thumbnail.py` retains source rename/delete coverage.
   - E2E signal: extended `edge-thumbnail-publication` checks 96 concurrent filtered thumbnails for HTTP success, actual image decoding and dimensions. Output-parent deletion and original-image fallback filter forwarding are exercised by focused tests; they are not browser cache-cleanup coverage. Continuous external deletion and cross-process writers are not guaranteed by a process-local publication lock.
 
+### E2E PID 파일 정리 (2026-11-19)
+- 원인: `cleanup-e2e.ps1`와 `run-e2e-playwright.ps1`에서 빈 파일이나 열거 직후 삭제된 파일의 null 결과에 `.Trim()`을 호출해 종료 단계에서 summary 생성이 중단될 수 있었다.
+- 검증: `scripts/check-e2e-pid-files.ps1`는 삭제된 파일, 빈 파일, 공백 파일을 건너뛰고 공백이 포함된 정상 PID를 추적·정리하는지 확인한다. 정식 E2E는 서버 중지 후 `PROCESS_CLEANUP status=PASS`와 summary 파일 생성을 확인한다.
+
 - Average-map gradient fallback regression (2026-09-22):
   - Root cause: `api/full_app.py::_render_thumbnail_sync()` applied average/weighted/mean gradient selection only in the native branch. Native decode/import failure entered PIL fallback and exposed unselected palette ranges.
   - Fix: both PIL paths apply the existing `plte_gradient_filter_patch_memory` palette contract before RGB conversion.

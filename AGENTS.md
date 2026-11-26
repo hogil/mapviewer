@@ -545,6 +545,10 @@ A skill is a set of local instructions stored in a `SKILL.md` file. This reposit
 - Fix: use `_buildSelectedRegionCompositeContext()` for the current wafer. With no selection the action uses all layout Shots. With selected Chips, Shot Positions, or Shots it uses only the corresponding selected slots and groups.
 - E2E guard: `scripts/e2e_chunk2.js` phase `selected-region-composite` checks the full-wafer item before selection, the selected-Shot item in Chip and Shot modes, and the two-Shot request with canonical slots.
 
+### 2026-11-19 E2E PID file cleanup
+- Root cause: PID readers in `scripts/cleanup-e2e.ps1` and `scripts/run-e2e-playwright.ps1` called `.Trim()` on the null returned for empty or concurrently removed files, which could stop the runner before summary generation.
+- Guard: `scripts/check-e2e-pid-files.ps1` exercises tracking, startup cleanup, and shutdown cleanup with a vanished file, an empty file, a whitespace-only file, and a valid PID containing whitespace. A formal run must report `PROCESS_CLEANUP status=PASS` and publish its summary after stopping the server.
+
 ### 2026-10-24 PostgreSQL colour and upload verification regressions
 - Colour mutation routes in api/full_app.py must run synchronous legend load/save through asyncio.to_thread so DB waits do not block other requests. scripts/check_audit_api.py checks event-loop progress during delayed DB loads for all three routes.
 - scripts/manage_db.py::verify must load each distinct namespace once, rather than once per source row. scripts/check_postgres_storage.py checks namespace query counts and preservation of newer DB values.

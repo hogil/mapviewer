@@ -58,7 +58,7 @@ if (Test-Path $tmpRoot) {
 
     foreach ($pidFilter in $pidFilters) {
         Get-ChildItem -Path $tmpRoot -Filter $pidFilter -File -ErrorAction SilentlyContinue | ForEach-Object {
-            $pidText = (Get-Content -Path $_.FullName -Raw -ErrorAction SilentlyContinue).Trim()
+            $pidText = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue
             $pidValue = 0
             if ([int]::TryParse($pidText, [ref]$pidValue)) {
                 Stop-ProcessTreeSafe -ProcessId $pidValue -Reason ("stale {0}" -f $_.BaseName)

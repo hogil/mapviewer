@@ -109,7 +109,7 @@ trap {
 function Stop-StaleE2EServers {
     $pidFiles = @(Get-ChildItem -Path (Join-Path $repoRoot ".codex-tmp") -Filter "e2e-server-*.pid" -File -ErrorAction SilentlyContinue)
     foreach ($pidFile in $pidFiles) {
-        $pidText = (Get-Content -Path $pidFile.FullName -Raw -ErrorAction SilentlyContinue).Trim()
+        $pidText = Get-Content -LiteralPath $pidFile.FullName -Raw -ErrorAction SilentlyContinue
         $pidValue = 0
         if ([int]::TryParse($pidText, [ref]$pidValue) -and $pidValue -gt 0) {
             $proc = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
@@ -1115,7 +1115,7 @@ function Get-E2ETrackedPidProcesses {
     $tracked = @()
     foreach ($pidFilter in $PidFilters) {
         Get-ChildItem -Path $tmpRoot -Filter $pidFilter -File -ErrorAction SilentlyContinue | ForEach-Object {
-            $pidText = (Get-Content -Path $_.FullName -Raw -ErrorAction SilentlyContinue).Trim()
+            $pidText = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue
             $pidValue = 0
             if ([int]::TryParse($pidText, [ref]$pidValue) -and $pidValue -gt 0) {
                 $proc = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $pidValue) -ErrorAction SilentlyContinue
