@@ -6,6 +6,13 @@ argument-hint: [Phase 번호 또는 범위]
 
 # L3 Tracker E2E 기능 점검
 
+## 단일 웨이퍼 Shot Composite 탭·확대 회귀
+
+- `shot-composite-linked-matrix`는 세 웨이퍼에 대해 Explorer 전체 Shot, Explorer 단일 Shot, 그리드 단일 Shot 진입을 한 세션에서 각각 두 번 수행한다. 실제 결과 더블클릭과 원본·결과 그리드·결과 상세 탭 왕복, 복귀 직후 휠, 선택 복원 및 다른 웨이퍼 선택 초기화를 확인하며 결과 bitmap을 서버에서 다시 받은 이미지와 비교한다.
+- `selected-region-composite`는 Explorer에서 단일 웨이퍼를 열고 두 Shot을 선택해 Composite를 생성한 뒤 결과를 크게 보고 원본 탭으로 왕복한다. Ctrl+휠 확대·축소 중 원본 비트맵과 화면 또는 GPU 텍스처를 비교하고 원래 Shot 선택이 복원되는지 확인한다. 다른 Explorer 웨이퍼를 열면 기존 선택이 남지 않아야 한다.
+- 원인: `restoreCachedPageView()`가 비트맵만 복원해 다른 이미지의 좌표와 pyramid 캐시가 남았고, `loadImage()`는 이미지 변경 시 선택된 chip 인덱스를 지우지 않았다. `applyPageState()`는 좌표 소유 이미지가 다르면 원본 이미지를 다시 로드하고 viewport를 복원한다.
+- `shot-boundary-zoom`은 300%에서 Shot 경계가 확대된 Chip 경계보다 가늘어지지 않는지 검사한다. `_renderShotBoundaries()`의 고정 1.25px 선이 원인이므로 최소 너비에 확대율을 반영한다.
+
 ## 실행 승인 규칙
 
 - 현재 사용자 요청에 E2E 실행 지시가 명시된 경우에만 이 runner와 agent cycle을 실행한다.

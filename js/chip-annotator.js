@@ -945,7 +945,7 @@ export class ChipAnnotator {
         ctx.save();
         ctx.resetTransform();
         ctx.strokeStyle = this.shotBoundaryColor;
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = Math.max(1.25, 3 * transform.scale);
         ctx.setLineDash([2, 3]);
 
         let drawn = 0;

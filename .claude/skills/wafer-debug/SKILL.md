@@ -6,6 +6,12 @@ argument-hint: [증상-설명]
 
 # Wafer Debug - L3 Tracker 디버깅 가이드
 
+## 단일 웨이퍼와 Shot Composite 간 탭 복원
+
+- 원본 웨이퍼 → Shot Composite 생성 → 결과 단일 보기 → 원본 탭 복귀 후 이미지와 Shot 선택이 섞이면 `applyPageState()`의 캐시 복원에서 `chipAnnotator.currentImagePath`와 원본 경로, `pyramidLevels`를 비교한다. 비트맵만 복원하고 이전 결과의 좌표·피라미드가 남으면 휠 확대에서 결과 이미지가 다시 나타날 수 있다. 경로가 다르면 원본을 다시 로드하고 저장된 viewport를 복원한다.
+- `loadImage()`에서 다른 이미지의 위치를 로드하기 전에 이전 Chip/Shot 선택을 지운다. 같은 원본 탭의 선택은 페이지 상태에서 복원한다.
+- `selected-region-composite` E2E는 실제 Explorer 단일 보기, Composite 결과 단일 보기, 탭 왕복, Ctrl+휠, 비트맵/렌더링 비교, 원본 선택 복원 및 다른 웨이퍼 선택 격리를 검증한다. `shot-boundary-zoom`은 확대 시 Shot 경계 두께를 검증한다.
+
 증상: `$ARGUMENTS`
 
 ## 절대규칙: batch / benchmark_4m 폴더는 더미 파일 — 이미지 로드 금지
@@ -72,6 +78,7 @@ argument-hint: [증상-설명]
 3. square weighting: `grade^2` 계산 로직
 4. Full vs Subset: only_low_mask=None 전달 확인
 5. `composite_colors.py`: 11-point gradient 설정
+6. Composite 결과 폴더나 Measure Composite 색상 조회 중 다른 탭의 그리드가 바뀌면 `js/main.js::switchToCompositeGrid()`, `switchToMeasureCompositeGrid()`, `loadImagesInFolderAndShowGrid()`가 응답을 적용하기 전에 활성 탭과 렌더 요청을 확인하는지 본다. 결과는 원래 Composite 탭에 남겨 재진입 시 표시한다. `scripts/e2e_chunk3.js`의 `composite-render-tab-switch`, `measure-composite-render-tab-switch-colors`, `measure-composite-render-tab-switch-folder`가 각 응답을 지연시켜 원래 탭 그리드 보존과 Composite 탭 재진입 표시를 검사한다.
 
 #### 그리드 문제
 1. `gridMode` 상태 플래그 확인
@@ -337,3 +344,8 @@ argument-hint: [증상-설명]
 - Regression guard: scripts/check_postgres_storage.py checks colour deletion persistence, atomic partial preference updates, transaction rollback, 4-process exact statistics counts, migration preservation and non-superuser runtime access. scripts/check_postgres_api.py checks running API writes and DB-backed CSV export.
 - File-only announcement and stats-publication guards explicitly select APP_STORAGE=files to avoid touching the active DB. Linux startup preflight uses python3, matching its app command.
 - Browser E2E remains subject to explicit execution consent; PostgreSQL focused checks are API/storage tests.
+
+### 단일 웨이퍼 Shot Composite 메뉴 (2026-11-19)
+- 원인: `js/main.js::showChipContextMenu()`는 칩 선택이 있고 선택 모드가 Shot일 때만 Shot Composite를 추가했다.
+- 수정 패턴: 현재 웨이퍼 한 장을 `_buildSelectedRegionCompositeContext()`에 넘긴다. 선택이 없으면 layout의 전체 Shot을 쓰고, Chip, Shot Position 또는 Shot 선택이 있으면 해당 그룹의 선택 slot만 쓴다.
+- E2E 신호: `scripts/e2e_chunk2.js`의 `selected-region-composite`는 선택 전 전체 Shot 메뉴, Chip 모드와 Shot 모드에서 선택 Shot 메뉴, 두 Shot의 slot과 shape가 포함된 요청을 확인한다.

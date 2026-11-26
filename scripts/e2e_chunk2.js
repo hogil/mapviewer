@@ -4303,6 +4303,218 @@ const { createRunner } = require('./e2e_playwright_session');
     return { initialModal, selectionTarget, filterSelectionGuard, quickPickerInitial, paletteLinked, dragPreview, wildcardShotState, quickShotMultiState, quickShotMultiRows, quickShotClearState, shotCells, posCells, afterShot, shotPicker, pickerPositionOnly, partialShotPicker, combinedRow, operationRemoved, rangeControls, rangeStructure, reversedRangeState, rangeSelection, radiusRangeControls, radiusRangeSelection, rangeOrSelection, rangeAndSelection, rangeClearSelection, afterPos };
   });
 
+  await record('shot-composite-linked-matrix', 'Shot Composite 단일 보기·탭·확대 반복 연계', async () => {
+    const folder = 'PW/P001/20260501';
+    const cases = [
+      { entry: 'explorer', selection: 'all', sourceIndex: 0 },
+      { entry: 'explorer', selection: 'shot', sourceIndex: 1 },
+      { entry: 'grid', selection: 'shot', sourceIndex: 2 },
+    ];
+    const runs = [];
+    await boot('chunk2-shot-linked-matrix');
+    for (const scenario of cases) {
+      for (let repetition = 0; repetition < 2; repetition++) {
+        append(`[MATRIX_START] ${JSON.stringify({ ...scenario, repetition: repetition + 1 })}\n`);
+        await loadFolder(folder);
+        const paths = await page.evaluate(() => window.viewer.currentGridImages.slice());
+        const sourcePath = paths[scenario.sourceIndex];
+        const otherPath = paths[(scenario.sourceIndex + 1) % paths.length];
+        expect(sourcePath && otherPath, `matrix fixture missing: ${JSON.stringify(paths)}`);
+        if (scenario.entry === 'explorer') {
+          await page.evaluate((path) => window.viewer.ensureExplorerPathVisible(path), sourcePath);
+          await page.locator('#file-explorer a[data-path]')
+            .filter({ hasText: sourcePath.split('/').pop() }).click();
+        } else {
+          await page.locator('#image-grid .grid-thumb-wrap').nth(scenario.sourceIndex).dblclick({ delay: 30 });
+        }
+        await page.waitForFunction((path) => {
+          const v = window.viewer;
+          return v?.selectedImagePath === path && !v.gridMode && v.currentImage &&
+            v.chipAnnotator?.currentImagePath === path && v.chipAnnotator.shotBoundaryGroups.size === 43;
+        }, sourcePath, { timeout: 30000 });
+        await sleep(800);
+        const target = await page.evaluate(() => {
+          const v = window.viewer;
+          const a = v.chipAnnotator;
+          const group = [...a.shotBoundaryGroups.values()].find((item) => String(item.shotId) === '4');
+          const chip = group?.chips?.[0];
+          const rect = a.canvas.getBoundingClientRect();
+          if (!chip?.rect) return null;
+          return {
+            x: rect.left + ((((chip.rect.x0 + chip.rect.x1) / 2) * v.transform.scale + v.transform.dx) / a.canvas.width) * rect.width,
+            y: rect.top + ((((chip.rect.y0 + chip.rect.y1) / 2) * v.transform.scale + v.transform.dy + (a.Y_OFFSET || 0)) / a.canvas.height) * rect.height,
+            chipCount: group.chips.length,
+          };
+        });
+        expect(target?.chipCount === 24, `matrix shot missing: ${JSON.stringify(target)}`);
+        if (scenario.selection === 'shot') {
+          await page.evaluate(() => window.viewer.chipAnnotator.setSelectionMode('shot'));
+          await page.keyboard.down('Control');
+          try { await page.mouse.click(target.x, target.y); } finally { await page.keyboard.up('Control'); }
+          await page.waitForFunction(() => window.viewer?.chipAnnotator?.selectedChips?.size === 24);
+        }
+        const source = await page.evaluate(() => {
+          const v = window.viewer;
+          const image = document.createElement('canvas');
+          image.width = image.height = 64;
+          const ctx = image.getContext('2d');
+          ctx.drawImage(v.currentImage, 0, 0, 64, 64);
+          return { id: v.pageManager.activePageId, path: v.selectedImagePath,
+            pixels: Array.from(ctx.getImageData(0, 0, 64, 64).data),
+            selected: [...v.chipAnnotator.selectedChips].map((index) => {
+              const chip = v.chipAnnotator.chips[index];
+              return `${chip.x_abs}:${chip.y_abs}`;
+            }).sort() };
+        });
+        await page.evaluate(() => { window.viewer.currentUser = 'e2e_shot_linked_matrix'; });
+        const requestPromise = page.waitForRequest((request) =>
+          request.method() === 'POST' && new URL(request.url()).pathname === '/api/composite-map',
+        { timeout: 15000 });
+        await page.mouse.click(target.x, target.y, { button: 'right' });
+        const action = page.locator('#chip-context-menu .context-menu-item')
+          .filter({ hasText: scenario.selection === 'all' ? '전체 Shot Composite Map 만들기' : '선택 Shot Composite Map 만들기' });
+        await action.click();
+        const request = JSON.parse((await requestPromise).postData() || '{}');
+        expect(request.selection_mode === 'shot' && request.image_paths?.length === 1 &&
+          request.image_paths[0] === sourcePath && request.selected_shot_groups?.length ===
+            (scenario.selection === 'all' ? 43 : 1),
+        `matrix payload ${JSON.stringify({ scenario, paths: request.image_paths, groups: request.selected_shot_groups?.length })}`);
+        await page.waitForFunction(() => window.viewer?.isCompositeMode && window.viewer.gridMode &&
+          window.viewer.compositeSession?.outputDir === 'composite_map/e2e_shot_linked_matrix' &&
+          document.querySelector('#image-grid .grid-thumb-wrap'), null, { timeout: 180000 });
+        const gridId = await page.evaluate(() => window.viewer.pageManager.activePageId);
+        await page.locator('#image-grid .grid-thumb-wrap').first().dblclick({ delay: 30 });
+        await page.waitForFunction(() => {
+          const v = window.viewer;
+          return !v.gridMode && String(v.selectedImagePath || '').includes('composite_map/e2e_shot_linked_matrix/') &&
+            v.currentImagePath === v.selectedImagePath && v.chipAnnotator?.currentImagePath === v.selectedImagePath &&
+            v.chipAnnotator.chips.length > 0 && !!v.currentImage;
+        });
+        const detail = await page.evaluate(async () => {
+          const v = window.viewer;
+          const image = document.createElement('canvas');
+          image.width = image.height = 64;
+          const ctx = image.getContext('2d');
+          ctx.drawImage(v.currentImage, 0, 0, 64, 64);
+          const displayed = ctx.getImageData(0, 0, 64, 64).data;
+          const response = await fetch(`/api/image?path=${encodeURIComponent(v.selectedImagePath)}&level=${v.currentPyramidLevel}${v.getPersonalizedParams()}`, { cache: 'no-store' });
+          if (!response.ok) throw new Error(`matrix result image status=${response.status}`);
+          const expected = await createImageBitmap(await response.blob());
+          ctx.clearRect(0, 0, 64, 64);
+          ctx.drawImage(expected, 0, 0, 64, 64);
+          expected.close();
+          const fresh = ctx.getImageData(0, 0, 64, 64).data;
+          let difference = 0;
+          for (let i = 0; i < fresh.length; i += 4) {
+            for (let c = 0; c < 3; c++) difference += Math.abs(fresh[i + c] - displayed[i + c]);
+          }
+          return { id: v.pageManager.activePageId, path: v.selectedImagePath,
+            pixels: Array.from(displayed), freshDifference: difference / (64 * 64 * 3) };
+        });
+        expect(detail.id !== gridId, 'matrix result detail tab missing');
+        expect(detail.freshDifference < 18, `matrix Composite result is stale: ${JSON.stringify({ scenario, repetition, difference: detail.freshDifference })}`);
+        for (let cycle = 0; cycle < 2; cycle++) {
+          await page.locator(`#page-tabs [data-page-id="${source.id}"]`).click();
+          await page.locator('#overlay-canvas').hover();
+          await page.keyboard.down('Control');
+          try { await page.mouse.wheel(0, -120); } finally { await page.keyboard.up('Control'); }
+          await page.waitForFunction(({ id, path }) => {
+            const v = window.viewer;
+            return v?.pageManager?.activePageId === id && !v.gridMode && v.selectedImagePath === path &&
+              v.currentImagePath === path && v.chipAnnotator?.currentImagePath === path &&
+              v.chipAnnotator.chips.length > 100 && v.chipAnnotator.layoutProcessId === 'P001';
+          }, source, { timeout: 30000 });
+          await sleep(700);
+          const restored = await page.evaluate(({ pixels }) => {
+            const v = window.viewer;
+            const a = v.chipAnnotator;
+            const image = document.createElement('canvas');
+            image.width = image.height = 64;
+            const ctx = image.getContext('2d');
+            ctx.drawImage(v.currentImage, 0, 0, 64, 64);
+            const data = ctx.getImageData(0, 0, 64, 64).data;
+            let difference = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              for (let c = 0; c < 3; c++) difference += Math.abs(data[i + c] - pixels[i + c]);
+            }
+            return { selected: [...a.selectedChips].map((index) => {
+              const chip = a.chips[index];
+              return chip ? `${chip.x_abs}:${chip.y_abs}` : 'invalid';
+            }).sort(), difference: difference / (64 * 64 * 3) };
+          }, source);
+          expect(JSON.stringify(restored.selected) === JSON.stringify(source.selected) && restored.difference < 18,
+            `matrix source corrupted: ${JSON.stringify({ scenario, repetition, cycle, restored })}`);
+          if (cycle === 0) {
+            await page.locator(`#page-tabs [data-page-id="${gridId}"]`).click();
+            await page.waitForFunction((id) => window.viewer?.pageManager?.activePageId === id && window.viewer.gridMode, gridId);
+            await page.locator(`#page-tabs [data-page-id="${detail.id}"]`).click();
+            await page.waitForFunction(({ id, path }) => {
+              const v = window.viewer;
+              return v?.pageManager?.activePageId === id && !v.gridMode && v.selectedImagePath === path &&
+                v.currentImagePath === path && v.chipAnnotator?.currentImagePath === path && !!v.currentImage;
+            }, detail);
+            await sleep(500);
+            const detailDifference = await page.evaluate(({ pixels }) => {
+              const image = document.createElement('canvas');
+              image.width = image.height = 64;
+              const ctx = image.getContext('2d');
+              ctx.drawImage(window.viewer.currentImage, 0, 0, 64, 64);
+              const data = ctx.getImageData(0, 0, 64, 64).data;
+              let difference = 0;
+              for (let i = 0; i < data.length; i += 4) {
+                for (let c = 0; c < 3; c++) difference += Math.abs(data[i + c] - pixels[i + c]);
+              }
+              return difference / (64 * 64 * 3);
+            }, detail);
+            expect(detailDifference < 18, `matrix Composite detail corrupted: ${JSON.stringify({ scenario, repetition, detailDifference })}`);
+          }
+        }
+        await page.evaluate((path) => window.viewer.ensureExplorerPathVisible(path), otherPath);
+        await page.locator('#file-explorer a[data-path]').filter({ hasText: otherPath.split('/').pop() }).click();
+        await page.waitForFunction((path) => window.viewer?.selectedImagePath === path &&
+          window.viewer.chipAnnotator?.currentImagePath === path && window.viewer.chipAnnotator.chips.length > 100,
+        otherPath, { timeout: 30000 });
+        await sleep(500);
+        const remaining = await page.evaluate(() => window.viewer.chipAnnotator.selectedChips.size);
+        expect(remaining === 0, `matrix selection leaked: ${JSON.stringify({ scenario, repetition, remaining })}`);
+        runs.push({ ...scenario, repetition: repetition + 1, shotGroups: request.selected_shot_groups.length, remaining });
+        append(`[MATRIX_PASS] ${JSON.stringify(runs[runs.length - 1])}\n`);
+      }
+    }
+    return { runs };
+  });
+
+  await record('shot-boundary-zoom', '단일 웨이퍼 확대 시 Shot 경계 두께', async () => {
+    const folder = 'PW/P001/20260501';
+    await boot('chunk2-shot-boundary-zoom');
+    await loadFolder(folder);
+    await page.evaluate(() => window.viewer.toggleGridShotBoundaryOverlay(true));
+    await enterSingle(0);
+    await page.waitForFunction(() => window.viewer?.chipAnnotator?.shotBoundaryGroups?.size > 0 &&
+      window.viewer.chipAnnotator.currentImagePath === window.viewer.selectedImagePath &&
+      window.viewer.chipAnnotator.chips.length > 100,
+      null, { timeout: 30000 });
+    await page.evaluate(() => window.viewer.chipAnnotator.setShotBoundaryVisible(true));
+    await page.locator('#zoom-300-btn').click();
+    await sleep(500);
+    const boundary = await page.evaluate(() => {
+      const a = window.viewer.chipAnnotator;
+      const ctx = a.ctx;
+      const original = ctx.strokeRect;
+      let width = null;
+      ctx.strokeRect = function (...args) {
+        width = this.lineWidth;
+        return original.apply(this, args);
+      };
+      try { a._renderShotBoundaries(); } finally { ctx.strokeRect = original; }
+      return { width, scale: window.viewer.transform.scale, groups: a.shotBoundaryGroups.size,
+        visible: a.shotBoundaryVisible, gridMode: window.viewer.gridMode, chips: a.chips.length };
+    });
+    expect(boundary.groups > 0 && boundary.width >= 3 * boundary.scale,
+      `Shot boundary is thinner than scaled chip border: ${JSON.stringify(boundary)}`);
+    return boundary;
+  });
+
   await record('selected-region-composite', '선택 Chip/Shot Composite Map 및 결과 positions 정합성', async () => {
     const targetFile = 'AAI633_00P_08_20260501_010000_99.6_0_PE_PWQ.png';
     const folder = 'PW/P001/20260501';
@@ -5990,8 +6202,11 @@ const { createRunner } = require('./e2e_playwright_session');
 
     await boot('chunk2-selected-region-composite-after-grid-coord');
     await loadFolder(folder);
-    await setSelection([target.index]);
-    await enterSingle(target.index);
+    await page.evaluate((imagePath) => window.viewer.ensureExplorerPathVisible(imagePath), target.imagePath);
+    await page.locator('#file-explorer a[data-path]').filter({ hasText: targetFile }).click();
+    await page.waitForFunction((imagePath) => window.viewer?.selectedImagePath === imagePath &&
+      window.viewer.viewMode === 'single' && !window.viewer.gridMode && !!window.viewer.currentImage,
+    target.imagePath, { timeout: 30000 });
     await page.waitForFunction(
       () => window.viewer?.chipAnnotator?.layoutProcessId === 'P001' &&
         window.viewer.chipAnnotator?.shotBoundaryGroups?.size === 43,
@@ -6023,7 +6238,23 @@ const { createRunner } = require('./e2e_playwright_session');
     });
     expect(uiShotSelection?.every((group) => group.chipCount === 24),
       `UI shot groups=${JSON.stringify(uiShotSelection)}`);
-    await page.evaluate(() => window.viewer?.chipAnnotator?.setSelectionMode('shot'));
+    await page.evaluate(() => window.viewer.chipAnnotator.setSelectionMode('chip'));
+    await page.mouse.click(uiShotSelection[0].x, uiShotSelection[0].y, { button: 'right' });
+    const uiAllShotAction = page.locator('#chip-context-menu .context-menu-item')
+      .filter({ hasText: '전체 Shot Composite Map 만들기 (43개)' });
+    expect(await uiAllShotAction.isVisible(), 'Single wafer menu must offer all Shots before selection');
+    await page.locator('#chip-selection-mode-chip').click();
+    await page.keyboard.down('Control');
+    try {
+      await page.mouse.click(uiShotSelection[0].x, uiShotSelection[0].y);
+    } finally {
+      await page.keyboard.up('Control');
+    }
+    await page.mouse.click(uiShotSelection[0].x, uiShotSelection[0].y, { button: 'right' });
+    const uiSelectedShotAction = page.locator('#chip-context-menu .context-menu-item')
+      .filter({ hasText: '선택 Shot Composite Map 만들기 (1개)' });
+    expect(await uiSelectedShotAction.isVisible(), 'Selecting a chip in a Shot must expose Shot Composite');
+    await page.locator('#chip-selection-mode-shot').click();
     for (const group of uiShotSelection) {
       await page.keyboard.down('Control');
       try {
@@ -6039,6 +6270,22 @@ const { createRunner } = require('./e2e_playwright_session');
       { timeout: 10000 }
     );
     const uiLoginId = 'e2e_composite_login';
+    const uiSourceWafer = await page.evaluate(() => {
+      const v = window.viewer;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(v.currentImage, 0, 0, 64, 64);
+      return {
+        id: v.pageManager.activePageId,
+        path: v.selectedImagePath,
+        pixels: Array.from(ctx.getImageData(0, 0, 64, 64).data),
+        selected: [...v.chipAnnotator.selectedChips].map((index) => {
+          const chip = v.chipAnnotator.chips[index];
+          return `${chip.x_abs}:${chip.y_abs}`;
+        }).sort(),
+      };
+    });
     await page.evaluate((loginId) => {
       window.viewer.currentUser = loginId;
     }, uiLoginId);
@@ -6076,6 +6323,154 @@ const { createRunner } = require('./e2e_playwright_session');
       { timeout: 180000 }
     );
     const uiShotOutputDir = await page.evaluate(() => window.viewer?.compositeSession?.outputDir || '');
+    const uiShotGridTabId = await page.evaluate(() => window.viewer.pageManager.activePageId);
+    const uiShotWheelChecks = [];
+    await page.locator('#image-grid .grid-thumb-wrap').first().dblclick({ delay: 30 });
+    await page.waitForFunction(() => window.viewer?.currentImage &&
+      String(window.viewer.selectedImagePath || '').includes('composite_map/'), null, { timeout: 30000 });
+    const uiShotTabId = await page.evaluate(() => window.viewer.pageManager.activePageId);
+    expect(uiShotTabId !== uiShotGridTabId, 'Shot result double-click must open the detail tab');
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await page.locator(`#page-tabs [data-page-id="${uiSourceWafer.id}"]`).click();
+      await page.locator('#overlay-canvas').hover();
+      await page.keyboard.down('Control');
+      try {
+        await page.mouse.wheel(0, -120);
+      } finally {
+        await page.keyboard.up('Control');
+      }
+      await page.waitForFunction(({ id, path }) => {
+        const v = window.viewer;
+        return v?.pageManager?.activePageId === id && !v.gridMode &&
+          v.selectedImagePath === path && v.currentImagePath === path && !!v.currentImage;
+      }, uiSourceWafer, { timeout: 30000 });
+      await page.waitForFunction(() => window.viewer?.chipAnnotator?.currentImagePath === window.viewer?.selectedImagePath &&
+        window.viewer.chipAnnotator.chips.length > 100 && window.viewer.chipAnnotator.layoutProcessId === 'P001',
+      null, { timeout: 30000 });
+      await sleep(500);
+      const restoredSelection = await page.evaluate(() => {
+        const a = window.viewer.chipAnnotator;
+        return [...a.selectedChips].map((index) => {
+          const chip = a.chips[index];
+          return chip ? `${chip.x_abs}:${chip.y_abs}` : 'invalid';
+        }).sort();
+      });
+      const selectionState = await page.evaluate((id) => {
+        const v = window.viewer;
+        const a = v.chipAnnotator;
+        const state = v.pageManager.pages.find((entry) => entry.id === id)?.state?.singleChipSelectionState;
+        return { saved: state?.coords?.length || 0, savedPath: state?.imagePath,
+          annotatorPath: a.currentImagePath, chips: a.chips.length, mode: a.selectionMode };
+      }, uiSourceWafer.id);
+      expect(JSON.stringify(restoredSelection) === JSON.stringify(uiSourceWafer.selected),
+        `Shot selection lost on source tab: expected=${uiSourceWafer.selected.length} actual=${restoredSelection.length} state=${JSON.stringify(selectionState)}`);
+      const wheelSteps = cycle === 0 ? [...Array(22).fill(-120), ...Array(22).fill(120)] : [-120, 120];
+      for (const deltaY of wheelSteps) {
+        await page.locator('#overlay-canvas').hover();
+        const previousScale = await page.evaluate(() => window.viewer.transform.scale);
+        await page.keyboard.down('Control');
+        try {
+          await page.mouse.wheel(0, deltaY);
+        } finally {
+          await page.keyboard.up('Control');
+        }
+        await sleep(250);
+        const imageCheck = await page.evaluate(({ pixels, path }) => {
+          const v = window.viewer;
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 64;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(v.currentImage, 0, 0, 64, 64);
+          const actual = ctx.getImageData(0, 0, 64, 64).data;
+          let difference = 0;
+          for (let i = 0; i < actual.length; i += 4) {
+            difference += Math.abs(actual[i] - pixels[i]) + Math.abs(actual[i + 1] - pixels[i + 1]) + Math.abs(actual[i + 2] - pixels[i + 2]);
+          }
+          let textureDifference = null;
+          let canvasDifference = null;
+          const renderer = v.semiconductorRenderer;
+          const texture = renderer?.levelTextures?.get(v.currentPyramidCacheKey);
+          const gl = renderer?.gl;
+          if (v.usingGpuRenderer && texture && gl) {
+            const sample = document.createElement('canvas');
+            sample.width = sample.height = 16;
+            const sampleCtx = sample.getContext('2d');
+            sampleCtx.imageSmoothingEnabled = false;
+            sampleCtx.drawImage(v.currentImage, 0, 0, 16, 16);
+            const expected = sampleCtx.getImageData(0, 0, 16, 16).data;
+            const oldFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+            const framebuffer = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture.texture, 0);
+            let total = 0;
+            const pixel = new Uint8Array(4);
+            for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+              gl.readPixels(Math.floor((x + 0.5) * texture.width / 16), Math.floor((y + 0.5) * texture.height / 16),
+                1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+              const offset = (y * 16 + x) * 4;
+              for (let c = 0; c < 3; c++) total += Math.abs(pixel[c] - expected[offset + c]);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, oldFramebuffer);
+            gl.deleteFramebuffer(framebuffer);
+            textureDifference = total / (16 * 16 * 3);
+          }
+          if (!v.usingGpuRenderer && v.imageCtx) {
+            const screen = v.dom.imageCanvas;
+            const expectedScreen = document.createElement('canvas');
+            expectedScreen.width = screen.width;
+            expectedScreen.height = screen.height;
+            const expectedCtx = expectedScreen.getContext('2d');
+            expectedCtx.fillStyle = '#000';
+            expectedCtx.fillRect(0, 0, screen.width, screen.height);
+            expectedCtx.imageSmoothingEnabled = false;
+            expectedCtx.translate(v.transform.dx, v.transform.dy);
+            expectedCtx.scale(v.transform.scale, v.transform.scale);
+            expectedCtx.drawImage(v.currentImage, 0, 0, v.originalWidth, v.originalHeight);
+            const actualScreen = document.createElement('canvas');
+            actualScreen.width = actualScreen.height = 64;
+            const screenCtx = actualScreen.getContext('2d');
+            screenCtx.drawImage(screen, 0, 0, 64, 64);
+            const actualPixels = screenCtx.getImageData(0, 0, 64, 64).data;
+            screenCtx.clearRect(0, 0, 64, 64);
+            screenCtx.drawImage(expectedScreen, 0, 0, 64, 64);
+            const expectedPixels = screenCtx.getImageData(0, 0, 64, 64).data;
+            let total = 0;
+            for (let i = 0; i < actualPixels.length; i += 4) {
+              for (let c = 0; c < 3; c++) total += Math.abs(actualPixels[i + c] - expectedPixels[i + c]);
+            }
+            canvasDifference = total / (64 * 64 * 3);
+          }
+          return { path: v.selectedImagePath, currentPath: v.currentImagePath,
+            meanDifference: difference / (64 * 64 * 3), canvasVisible: getComputedStyle(v.dom.imageCanvas).display !== 'none',
+            expectedPath: path, scale: v.transform.scale, textureDifference, canvasDifference };
+        }, uiSourceWafer);
+        uiShotWheelChecks.push({ scale: imageCheck.scale, meanDifference: imageCheck.meanDifference,
+          textureDifference: imageCheck.textureDifference, canvasDifference: imageCheck.canvasDifference });
+        expect(imageCheck.path === imageCheck.expectedPath && imageCheck.currentPath === imageCheck.expectedPath &&
+          imageCheck.canvasVisible && imageCheck.meanDifference < 18 && imageCheck.scale !== previousScale &&
+          (imageCheck.textureDifference === null || imageCheck.textureDifference < 18) &&
+          (imageCheck.canvasDifference === null || imageCheck.canvasDifference < 18),
+        `Shot Composite single-view -> wafer wheel corrupted bitmap: ${JSON.stringify(imageCheck)}`);
+      }
+      if (cycle === 0) {
+        await page.locator(`#page-tabs [data-page-id="${uiShotGridTabId}"]`).click();
+        await page.waitForFunction((id) => window.viewer?.pageManager?.activePageId === id &&
+          window.viewer.gridMode === true, uiShotGridTabId);
+        await page.locator(`#page-tabs [data-page-id="${uiShotTabId}"]`).click();
+        await page.waitForFunction((id) => window.viewer?.pageManager?.activePageId === id &&
+          !window.viewer.gridMode && String(window.viewer.selectedImagePath || '').includes('composite_map/'), uiShotTabId);
+      }
+    }
+    await page.evaluate((imagePath) => window.viewer.ensureExplorerPathVisible(imagePath), gridCoordSecond.imagePath);
+    await page.locator('#file-explorer a[data-path]').filter({ hasText: gridCoordSecond.imagePath.split('/').pop() }).click();
+    await page.waitForFunction((imagePath) => {
+      const v = window.viewer;
+      return v?.selectedImagePath === imagePath && v.chipAnnotator?.currentImagePath === imagePath &&
+        v.chipAnnotator.chips.length > 100;
+    }, gridCoordSecond.imagePath, { timeout: 30000 });
+    await sleep(500);
+    const otherWaferSelection = await page.evaluate(() => window.viewer.chipAnnotator.selectedChips.size);
+    expect(otherWaferSelection === 0, `Shot selection leaked to another Explorer wafer: ${otherWaferSelection}`);
     await boot('chunk2-selected-region-composite-after-ui-shot');
     await loadFolder(folder);
     await setSelection([target.index]);
@@ -6086,6 +6481,10 @@ const { createRunner } = require('./e2e_playwright_session');
       null,
       { timeout: 30000 }
     );
+    const sourceWaferTab = await page.evaluate(() => ({
+      id: window.viewer.pageManager.activePageId,
+      path: window.viewer.selectedImagePath,
+    }));
 
     const selectionTarget = await page.evaluate(() => {
       const v = window.viewer;
@@ -6157,6 +6556,18 @@ const { createRunner } = require('./e2e_playwright_session');
       { timeout: 10000 }
     );
 
+    let releaseCompositeFiles;
+    const compositeFilesGate = new Promise((resolve) => { releaseCompositeFiles = resolve; });
+    const isCompositeFiles = (url) => url.pathname === '/api/files' &&
+      (url.searchParams.get('path') || '').startsWith('composite_map/');
+    await page.route(isCompositeFiles, async (route) => {
+      await compositeFilesGate;
+      await route.continue();
+    }, { times: 1 });
+    const compositeFilesRequested = page.waitForRequest(
+      (request) => isCompositeFiles(new URL(request.url())),
+      { timeout: 180000 }
+    );
     const compositeRequestPromise = page.waitForRequest(
       (request) => request.url().includes('/api/composite-map') && request.method() === 'POST',
       { timeout: 10000 }
@@ -6171,6 +6582,41 @@ const { createRunner } = require('./e2e_playwright_session');
     await page.locator('#chip-context-menu #chip-composite-create').click();
     const compositeRequest = await compositeRequestPromise;
     const chipRequestBody = JSON.parse(compositeRequest.postData() || '{}');
+    const compositeTabId = await page.evaluate(() => window.viewer.pageManager.activePageId);
+    try {
+      await compositeFilesRequested;
+      await page.locator(`#page-tabs [data-page-id="${sourceWaferTab.id}"]`).click();
+      await page.waitForFunction(({ id, path }) => {
+        const v = window.viewer;
+        return v?.pageManager?.activePageId === id && v.selectedImagePath === path &&
+          !v.gridMode && !v.isCompositeMode && v.chipAnnotator?.layoutProcessId === 'P001';
+      }, sourceWaferTab, { timeout: 30000 });
+    } finally {
+      releaseCompositeFiles();
+    }
+    await page.getByText(/^Composite Map 생성 완료/).waitFor({ state: 'visible', timeout: 30000 });
+    const originStillActive = await page.evaluate(({ id, path }) => {
+      const v = window.viewer;
+      return v.pageManager.activePageId === id && v.selectedImagePath === path && !v.gridMode;
+    }, sourceWaferTab);
+    expect(originStillActive, 'Late Composite grid replaced the source single wafer');
+
+    await page.mouse.click(selectionTarget.x, selectionTarget.y, { button: 'right' });
+    await page.locator('#chip-context-menu #chip-coordinate-select-open').click();
+    await page.locator('#chip-coordinate-select-modal').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('#chip-coordinate-select-close').click();
+    await page.locator('#chip-coordinate-select-modal').waitFor({ state: 'hidden', timeout: 10000 });
+    await page.mouse.click(selectionTarget.x, selectionTarget.y, { button: 'right' });
+    await page.locator('#chip-context-menu').getByText('Chip 보기', { exact: true }).click();
+    await page.locator('#chip-view-modal').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('#chip-view-close').click();
+    await page.locator('#chip-view-modal').waitFor({ state: 'hidden', timeout: 10000 });
+    await page.locator('#personalized-color-button').click();
+    await page.locator('#color-editor-modal').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('#color-editor-close-btn').click();
+    await page.locator('#color-editor-modal').waitFor({ state: 'hidden', timeout: 10000 });
+
+    await page.locator(`#page-tabs [data-page-id="${compositeTabId}"]`).click();
     await page.waitForFunction(
       () => window.viewer?.isCompositeMode === true &&
         window.viewer.compositeSession?.selectionMode === 'chip' &&
@@ -6888,6 +7334,8 @@ const { createRunner } = require('./e2e_playwright_session');
       uiShotRequestBody,
       uiShotRequestLoginId: uiShotRequestUrl.searchParams.get('LoginId'),
       uiShotOutputDir,
+      uiShotWheelChecks,
+      otherWaferSelection,
       chipRequestBody,
       chipResult,
       selectedChipImageWidth: chipResult.pixels?.imageSize?.width || 0,

@@ -3134,19 +3134,26 @@ class WaferMapViewer {
             restoredGridImage = await this.restoreGridImageViewFromState();
         }
         if (!pendingResult && !restoredGridImage && page?.id) {
-            restoredFromCache = this.restoreCachedPageView(page.id, state);
+            const cachedImage = this.pageImageCache?.get(page.id);
+            if (!this.gridMode && cachedImage?.path === this.selectedImagePath &&
+                !this._sameImagePath(this.chipAnnotator?.currentImagePath, cachedImage.path)) {
+                await this.loadImage(cachedImage.path, false, null, true);
+                if (this.pageManager?.activePageId !== page.id) return;
+                if (cachedImage.transform) {
+                    this.restoreViewportState({ ...cachedImage.transform, zoom: cachedImage.zoom });
+                }
+                restoredFromCache = true;
+            } else {
+                restoredFromCache = this.restoreCachedPageView(page.id, state);
+            }
         }
 
         if (pendingResult) {
-            const isMeasureComposite = Array.isArray(pendingResult);
-            state.pendingCompositeResult = null;
-            state.pendingCompositeTask = null;
             // Measure Composite는 배열, Failbit Composite는 단일 객체
-            if (isMeasureComposite) {
-                await this.switchToMeasureCompositeGrid(pendingResult);
-            } else {
-                await this.switchToCompositeGrid(pendingResult);
-            }
+            const rendered = Array.isArray(pendingResult)
+                ? await this.switchToMeasureCompositeGrid(pendingResult)
+                : await this.switchToCompositeGrid(pendingResult);
+            if (rendered === false) return;
             if (page?.id) {
                 this.clearCompositePageTask(page.id);
             }
@@ -13473,6 +13480,14 @@ class WaferMapViewer {
         console.log('✅ Grid 세션 저장:', session);
     }
 
+    _beginCompositeGridRender() {
+        const pageId = this.pageManager?.activePageId;
+        const renderRequest = (this._compositeGridRenderRequest || 0) + 1;
+        this._compositeGridRenderRequest = renderRequest;
+        return () => this.pageManager?.activePageId === pageId &&
+            this._compositeGridRenderRequest === renderRequest;
+    }
+
     /**
      * Composite Grid로 전환 (8개 히트맵 표시)
      */
@@ -13483,6 +13498,7 @@ class WaferMapViewer {
             alert('생성된 히트맵이 없습니다.');
             return;
         }
+        const isCurrent = this._beginCompositeGridRender();
         this._closeCompositeMeasureFloatingPanels();
 
         this._personalizedColorCacheBuster = Date.now();
@@ -13531,7 +13547,8 @@ class WaferMapViewer {
         this._gridMeasureMap = null;
 
         // 🔥 핵심: composite_map/{LoginId} 폴더를 일반 폴더처럼 로드
-        await this.loadImagesInFolderAndShowGrid(outputDir);
+        await this.loadImagesInFolderAndShowGrid(outputDir, isCurrent);
+        if (!isCurrent()) return false;
         if (typeof this.hideLotListModal === 'function') this.hideLotListModal();
         this.clearGridSelectionMarks({ hidePanel: true });
         this.updateContextMenuState();
@@ -14094,12 +14111,14 @@ class WaferMapViewer {
                         selectedChipCount: selectedChipCoords.length,
                         startedAt: initialTask.startedAt,
                     };
-                    this.setCompositePageTask(targetPageId, { task: renderingTask, result: null });
+                    this.setCompositePageTask(targetPageId, { task: renderingTask, result });
                     this.showCompositeInlineStatus(renderingTask.message);
-                    await this.switchToCompositeGrid(result);
-                    this.clearCompositePageTask(targetPageId);
-                    this.hideCompositeInlineStatus();
-                    this.persistActivePageState();
+                    const rendered = await this.switchToCompositeGrid(result);
+                    if (rendered !== false) {
+                        this.clearCompositePageTask(targetPageId);
+                        this.hideCompositeInlineStatus();
+                        this.persistActivePageState();
+                    }
                     this.showCompositeDoneMessage(doneMessage, 1800);
                 } else {
                     // 다른 탭에 있음 → 결과 보류, 나중에 탭 전환 시 렌더링
@@ -15096,11 +15115,16 @@ class WaferMapViewer {
                 const doneMessage = this._formatCompositeDoneMessage(initialTask, { measure: true });
                 const isOnTargetTab = this.pageManager?.activePageId === targetPageId;
                 if (isOnTargetTab) {
-                    this.showCompositeInlineStatus('Measure Composite 결과 표시 중...');
-                    await this.switchToMeasureCompositeGrid(allResults);
-                    this.clearCompositePageTask(targetPageId);
-                    this.hideCompositeInlineStatus();
-                    this.persistActivePageState();
+                    this.setCompositePageTask(targetPageId, {
+                        task: { ...initialTask, status: 'rendering', message: 'Measure Composite 결과 표시 중...' },
+                        result: allResults,
+                    });
+                    const rendered = await this.switchToMeasureCompositeGrid(allResults);
+                    if (rendered !== false) {
+                        this.clearCompositePageTask(targetPageId);
+                        this.hideCompositeInlineStatus();
+                        this.persistActivePageState();
+                    }
                     this.showCompositeDoneMessage(doneMessage, 1800);
                 } else {
                     // 다른 탭에 있음 → 결과 보류 (탭 전환 시 applyPageState에서 렌더링)
@@ -15321,6 +15345,7 @@ class WaferMapViewer {
      * Measure Composite 결과를 그리드에 표시
      */
     async switchToMeasureCompositeGrid(result) {
+        const isCurrent = this._beginCompositeGridRender();
         // 🔥 Composite 완료 → composite_map/{LoginId} 폴더를 일반 그리드로 표시
         const results = Array.isArray(result) ? result : [result];
         const firstResult = results.find(r => !r.is_grade_composite) || results[0];
@@ -15352,10 +15377,12 @@ class WaferMapViewer {
                 const resp = await fetch(`/api/composite-colors?LoginId=${encodeURIComponent(loginId)}`);
                 if (resp.ok) {
                     const data = await resp.json();
+                    if (!isCurrent()) return false;
                     this._ratioGradientCache = data.colors || data.defaultColors;
                 }
             } catch (_) {}
         }
+        if (!isCurrent()) return false;
         this.compositeSession = {
             outputDir,
             measureMode: firstResult?.measure_mode || 'composite',
@@ -15378,7 +15405,8 @@ class WaferMapViewer {
 
         // 🔥 핵심: composite_map/{LoginId} 폴더를 일반 폴더처럼 로드
         if (outputDir) {
-            await this.loadImagesInFolderAndShowGrid(outputDir);
+            await this.loadImagesInFolderAndShowGrid(outputDir, isCurrent);
+            if (!isCurrent()) return false;
             if (typeof this.hideLotListModal === 'function') this.hideLotListModal();
             this.clearGridSelectionMarks({ hidePanel: true });
         }
@@ -20052,6 +20080,10 @@ class WaferMapViewer {
             // 🔬 Chip Positions 자동 로드 (annotations도 자동으로 로드됨)
             if (this.chipAnnotator) {
                 try {
+                    if (this.chipAnnotator.currentImagePath &&
+                        !this._sameImagePath(this.chipAnnotator.currentImagePath, fullPath)) {
+                        this.chipAnnotator.clearSelection(false);
+                    }
                     this.chipAnnotator.clearLayoutData({ resetVisibility: false });
                     const loaded = await this.chipAnnotator.loadPositions(fullPath, { loadAnnotations: false, signal });
                     await this._loadLayoutForImage(fullPath, signal, isStaleLoad, layoutRowsPromise);
@@ -30250,7 +30282,7 @@ class WaferMapViewer {
         console.log(`✅ [LOAD_FOLDER] Loaded ${this.singleViewImageList.length} images from folder, index: ${this.singleViewImageIndex}`);
     }
 
-    async loadImagesInFolderAndShowGrid(folderPath) {
+    async loadImagesInFolderAndShowGrid(folderPath, isCurrent) {
         this.lastLoadedGridFolderPath = String(folderPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
         // 새 폴더 로드 시 measure 상태 초기화 (이전 세션 잔재 방지)
         this._measureCheckedItems = [];
@@ -30263,6 +30295,7 @@ class WaferMapViewer {
         try {
             const response = await fetch(`/api/files?path=${encodeURIComponent(folderPath)}`);
             const data = await response.json();
+            if (isCurrent?.() === false) return;
             let files = (data.items || [])
                 .filter(item => item.type === 'file' && this.isImageFile(item.name))
                 .map(item => {
@@ -36981,94 +37014,46 @@ class WaferMapViewer {
         coordinateSelectItem.onmouseleave = () => { coordinateSelectItem.style.background = ''; };
         menu.appendChild(coordinateSelectItem);
 
-        if (selectedChips.length > 0) {
-            const selectedMode = this.chipAnnotator?.selectionMode === 'shot' ? 'shot' : 'chip';
-            const selectedShotGroups = selectedMode === 'shot'
-                ? [...(this.chipAnnotator?.getSelectedShotGroupSelections?.() || this.chipAnnotator?._getSelectedShotGroups?.() || [])]
-                    .map((group) => {
-                        const shotShape = this.chipAnnotator?.getShotGridShape?.() ||
-                            this.chipAnnotator?.getShotCompositeGridShape?.();
-                        const groupChips = Array.isArray(group?.selectedChips) ? group.selectedChips : group?.chips;
-                        return {
-                            shot_id: String(group?.shotId ?? '').trim(),
-                            chip_coords: (Array.isArray(groupChips) ? groupChips : [])
-                                .map((chip) => {
-                                    const x = Number(chip?.x_abs);
-                                    const y = Number(chip?.y_abs);
-                                    const slotInfo = this.chipAnnotator?._getShotGridSlotInfo?.(chip, shotShape) ||
-                                        this.chipAnnotator?._getShotRawGridSlotInfo?.(chip, shotShape);
-                                    return {
-                                        x_abs: x,
-                                        y_abs: y,
-                                        ...(slotInfo ? { slot_x: slotInfo.slotX, slot_y: slotInfo.slotY } : {}),
-                                    };
-                                })
-                                .filter((chip) => Number.isFinite(chip.x_abs) && Number.isFinite(chip.y_abs)),
-                            ...(shotShape ? { shot_shape: shotShape } : {}),
-                        };
-                    })
-                    .filter((group) => group.shot_id && group.chip_coords.length > 0)
-                : [];
-            const selectedShotCount = selectedShotGroups.length;
-            const selectedUnit = selectedMode === 'shot' ? 'Shot' : 'Chip';
-            const selectedUnitIcon = selectedMode === 'shot' ? '🎯' : '🔲';
-            const selectedUnitCount = selectedMode === 'shot' && selectedShotCount > 0
-                ? selectedShotCount
-                : selectedChips.length;
-            const compositeItem = document.createElement('div');
-            compositeItem.id = 'chip-composite-create';
-            compositeItem.className = 'context-menu-item';
-            compositeItem.style.cssText = `
-                padding: 8px 16px;
-                cursor: pointer;
-                color: #fff;
-                font-size: 14px;
-            `;
-            compositeItem.textContent = `${selectedUnitIcon} 선택 ${selectedUnit} Composite Map 만들기 (${selectedUnitCount}개)`;
-            compositeItem.title = '현재 선택 영역만 Composite Map으로 만듭니다.';
-            compositeItem.onclick = () => {
-                const selectedSnapshot = selectedChips.map((chip) => ({
-                    x_abs: chip.x_abs,
-                    y_abs: chip.y_abs,
-                }));
+        const addCompositeItem = (id, text, title, options) => {
+            const item = document.createElement('div');
+            item.id = id;
+            item.className = 'context-menu-item';
+            item.style.cssText = 'padding: 8px 16px; cursor: pointer; color: #fff; font-size: 14px;';
+            item.textContent = text;
+            item.title = title;
+            item.onclick = () => {
                 menu.remove();
-                this.handleCompositeCreate({
-                    selectedChips: selectedSnapshot,
-                    selectionMode: selectedMode,
-                    selectedShotGroups,
-                });
+                this.handleCompositeCreate(options);
             };
-            compositeItem.onmouseenter = () => { compositeItem.style.background = '#3a3a3a'; };
-            compositeItem.onmouseleave = () => { compositeItem.style.background = ''; };
-            menu.appendChild(compositeItem);
+            item.onmouseenter = () => { item.style.background = '#3a3a3a'; };
+            item.onmouseleave = () => { item.style.background = ''; };
+            menu.appendChild(item);
+        };
 
-            if (selectedMode === 'shot') {
-                const chipCompositeItem = document.createElement('div');
-                chipCompositeItem.id = 'chip-composite-create-chip';
-                chipCompositeItem.className = 'context-menu-item';
-                chipCompositeItem.style.cssText = `
-                    padding: 8px 16px;
-                    cursor: pointer;
-                    color: #fff;
-                    font-size: 14px;
-                `;
-                chipCompositeItem.textContent = `🔲 선택 Chip Composite Map 만들기 (${selectedChips.length}개)`;
-                chipCompositeItem.title = '현재 선택된 Chip들을 하나의 Chip 기준 Composite Map으로 만듭니다.';
-                chipCompositeItem.onclick = () => {
-                    const selectedSnapshot = selectedChips.map((chip) => ({
-                        x_abs: chip.x_abs,
-                        y_abs: chip.y_abs,
-                    }));
-                    menu.remove();
-                    this.handleCompositeCreate({
-                        selectedChips: selectedSnapshot,
-                        selectionMode: 'chip',
-                    });
-                };
-                chipCompositeItem.onmouseenter = () => { chipCompositeItem.style.background = '#3a3a3a'; };
-                chipCompositeItem.onmouseleave = () => { chipCompositeItem.style.background = ''; };
-                menu.appendChild(chipCompositeItem);
-            }
+        const shotContext = !this.isCompositeMode && this._buildSelectedRegionCompositeContext(
+            [this.selectedImagePath],
+            { mode: 'shot', includeAllWhenEmpty: selectedChips.length === 0 },
+        );
+        const shotMode = this.chipAnnotator?.selectionMode === 'shot';
+        if (shotContext) {
+            const shotScope = shotContext.usedAllRegion ? '전체' : '선택';
+            addCompositeItem(
+                shotMode ? 'chip-composite-create' : 'chip-composite-create-shot',
+                `🎯 ${shotScope} Shot Composite Map 만들기 (${shotContext.selectedUnitCount}개)`,
+                `현재 웨이퍼에서 ${shotScope} Shot으로 Composite Map을 만듭니다.`,
+                shotContext,
+            );
+        }
+        if (selectedChips.length > 0) {
+            addCompositeItem(
+                shotMode && shotContext ? 'chip-composite-create-chip' : 'chip-composite-create',
+                `🔲 선택 Chip Composite Map 만들기 (${selectedChips.length}개)`,
+                '현재 선택된 Chip들을 하나의 Chip 기준 Composite Map으로 만듭니다.',
+                {
+                    selectedChips: selectedChips.map(({ x_abs, y_abs }) => ({ x_abs, y_abs })),
+                    selectionMode: 'chip',
+                },
+            );
         }
 
         // 선택을 바꾸지 않고 우클릭한 위치의 Chip을 우선 표시한다.

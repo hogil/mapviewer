@@ -42,6 +42,12 @@ A skill is a set of local instructions stored in a `SKILL.md` file. This reposit
 
 ## Regression Notes
 
+- Single-wafer Shot Composite tab restore and selection isolation regression:
+  - Symptom: after opening a Shot Composite result in single view and returning to the source wafer tab, zoom could show the Shot bitmap and the source Shot selection could disappear; selecting another wafer in Wafer Map Explorer could retain the previous wafer's selection.
+  - Root cause: `js/main.js::restoreCachedPageView()` restored a cached bitmap without restoring the corresponding `chipAnnotator` positions or `pyramidLevels`; `loadImage()` also retained selected chip indices when loading a different path.
+  - Fix: `applyPageState()` reloads the cached single image when the annotator belongs to another image and restores the saved viewport; `loadImage()` clears chip/shot selection when the image path changes. `js/chip-annotator.js::_renderShotBoundaries()` scales the minimum boundary width with zoom.
+  - E2E guard: `scripts/e2e_chunk2.js` phases `selected-region-composite` and `shot-boundary-zoom` cover the Explorer single-wafer → Shot Composite → result single view → source tab → Ctrl+wheel and tab round-trip, pixel/texture consistency, restored selection, different Explorer wafer selection isolation, and 300% Shot boundary width.
+
 - Do not hide UI regressions with broad exception handling, timeout relaxation, or "ignore if transient" logic. Find the lifecycle or state mismatch that made the UI appear.
 - When a bug is fixed, record the root cause, the files/functions involved, and the E2E signal that would catch it again in `AGENTS.md` plus the relevant skill file.
 - Intermittent SAML login worker-state regression:
@@ -87,6 +93,11 @@ A skill is a set of local instructions stored in a `SKILL.md` file. This reposit
   - Root cause: `_resetContextCompositeChecks()` repopulated the hidden `#context-mc-submenu` with the empty-selection message during composite creation, while `#context-mc-submenu` / `#context-mea-submenu` were also treated as generic `.failbit-panel` elements and could be moved/restored outside the context-menu lifecycle.
   - Correct fix pattern: keep context submenus tied to `#grid-context-menu` visibility, hide them through `_hideGridContextSubmenuPanel()`, do not render empty chooser text during composite creation, and guard `_openMcContextSubmenu()` / `_openMeaContextSubmenu()` with context-menu visibility and nonzero trigger rect checks.
   - E2E guard: `scripts/e2e_chunk1.js` checks the real button path and `scripts/e2e_chunk3.js` checks direct `handleCompositeCreate()`; both must keep orphan context chooser event counts at 0.
+- Composite result tab-switch regression:
+  - Symptom: switching tabs while the Composite result folder listing or Measure Composite colors are pending can overwrite the destination tab's grid and persist the overwritten state.
+  - Root cause: `js/main.js::handleCompositeCreate()` and `_startMultipleMeasureComposites()` checked the active tab before asynchronous result rendering. `switchToMeasureCompositeGrid()` and `loadImagesInFolderAndShowGrid()` applied late responses to the shared viewer, and the caller persisted whichever tab was active.
+  - Correct fix pattern: keep the completed task result on its owning tab until the result renders on that tab. Check the tab and render request before applying colors, applying the folder response, or persisting the resulting grid.
+  - E2E guard: `scripts/e2e_chunk3.js` records `composite-render-tab-switch`, `measure-composite-render-tab-switch-colors`, and `measure-composite-render-tab-switch-folder` delay the corresponding response, verify the origin grid survives, and reopen the Composite tab to verify it renders there.
 - Composite subset event-loop blocking regression:
   - Symptom: after creating a Composite Map from `unknown` images, running `Subset 만들기` and switching to other work could delay already-requested image loads until subset generation finished.
   - Root cause: `/api/composite-subset` was declared `async` but called `create_subset_map()` and composite thumbnail invalidation directly on the event loop. NPZ load/render/write blocked unrelated `/api/image` and thumbnail requests.
@@ -528,6 +539,11 @@ A skill is a set of local instructions stored in a `SKILL.md` file. This reposit
 - Regression guard: scripts/check_postgres_storage.py checks colour deletion persistence, atomic partial preference updates, transaction rollback, 4-process exact statistics counts, migration preservation and non-superuser runtime access. scripts/check_postgres_api.py checks running API writes and DB-backed CSV export.
 - File-only announcement and stats-publication guards explicitly select APP_STORAGE=files to avoid touching the active DB. Linux startup preflight uses python3, matching its app command.
 - Browser E2E remains subject to explicit execution consent; PostgreSQL focused checks are API/storage tests.
+
+### 2026-11-19 Single-wafer Shot Composite menu
+- Root cause: `js/main.js::showChipContextMenu()` only added a Shot Composite item when the annotator was already in Shot mode with selected chips.
+- Fix: use `_buildSelectedRegionCompositeContext()` for the current wafer. With no selection the action uses all layout Shots. With selected Chips, Shot Positions, or Shots it uses only the corresponding selected slots and groups.
+- E2E guard: `scripts/e2e_chunk2.js` phase `selected-region-composite` checks the full-wafer item before selection, the selected-Shot item in Chip and Shot modes, and the two-Shot request with canonical slots.
 
 ### 2026-10-24 PostgreSQL colour and upload verification regressions
 - Colour mutation routes in api/full_app.py must run synchronous legend load/save through asyncio.to_thread so DB waits do not block other requests. scripts/check_audit_api.py checks event-loop progress during delayed DB loads for all three routes.

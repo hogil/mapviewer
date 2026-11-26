@@ -1717,6 +1717,87 @@ const { createRunner } = require('./e2e_playwright_session');
 
   await boot('chunk3');
 
+  async function checkCompositeRenderTabSwitch({ measure, delayColors = false }) {
+    await loadFolder('unknown');
+    await setSelection([0]);
+    const outputDir = 'composite_map/e2e_render_tab_switch';
+    const outputImage = `${outputDir}/sum_map.png`;
+    const taskId = 'e2e-render-tab-switch';
+    const isOutputRequest = (url) => url.pathname === '/api/files' && url.searchParams.get('path') === outputDir;
+    const isBlockedRequest = delayColors ? (url) => url.pathname === '/api/composite-colors' : isOutputRequest;
+    const isMockRequest = (url) => isBlockedRequest(url) || isOutputRequest(url) || [
+      '/api/composite-cleanup', '/api/composite-map', '/api/measure-composite', `/api/composite-map/status/${taskId}`,
+    ].includes(url.pathname);
+    let releaseOutput;
+    const outputGate = new Promise((resolve) => { releaseOutput = resolve; });
+    const mockCompositeRequest = async (route) => {
+      const url = new URL(route.request().url());
+      if (isBlockedRequest(url)) await outputGate;
+      let json = {};
+      if (isOutputRequest(url)) {
+        json = { items: [{ type: 'file', name: 'sum_map.png', path: outputImage }] };
+      } else if (url.pathname === '/api/composite-map' || url.pathname === '/api/measure-composite') {
+        json = { task_id: taskId };
+      } else if (url.pathname.endsWith(taskId)) {
+        json = { status: 'completed', result: { output_dir: outputDir, image_count: 1, measure_mode: measure ? 'bin' : undefined } };
+      }
+      await route.fulfill({ json });
+    };
+    await page.route(isMockRequest, mockCompositeRequest);
+    try {
+      const origin = await page.evaluate(() => ({
+        id: window.viewer.pageManager.activePageId,
+        firstImage: window.viewer.currentGridImages[0],
+        count: window.viewer.currentGridImages.length,
+      }));
+      const outputRequest = page.waitForRequest((request) => isBlockedRequest(new URL(request.url())), { timeout: 15000 });
+      await page.evaluate((isMeasure) => {
+        const v = window.viewer;
+        if (isMeasure) {
+          v._mcSelectedImages = [v.currentGridImages[0]];
+          window.__e2eCompositeRender = v._startMultipleMeasureComposites([{ mode: 'bin', binType: '285', label: 'B285' }]);
+        } else {
+          window.__e2eCompositeRender = v.handleCompositeCreate();
+        }
+      }, measure);
+      await outputRequest;
+      const compositePageId = await page.evaluate((originId) => {
+        const manager = window.viewer.pageManager;
+        const compositePageId = manager.activePageId;
+        manager.activatePage(originId);
+        return compositePageId;
+      }, origin.id);
+      await page.waitForFunction(({ firstImage }) => window.viewer.currentGridImages[0] === firstImage, origin);
+      releaseOutput();
+      await page.evaluate(() => window.__e2eCompositeRender);
+      const after = await page.evaluate(() => ({
+        id: window.viewer.pageManager.activePageId,
+        firstImage: window.viewer.currentGridImages[0],
+        count: window.viewer.currentGridImages.length,
+      }));
+      expect(JSON.stringify(after) === JSON.stringify(origin), `late Composite result changed origin grid (${after.count} images)`);
+      await page.evaluate((pageId) => window.viewer.pageManager.activatePage(pageId), compositePageId);
+      await page.waitForFunction((image) => window.viewer.isCompositeMode && window.viewer.currentGridImages[0] === image, outputImage);
+      await page.evaluate(({ originId, compositeId }) => {
+        const manager = window.viewer.pageManager;
+        manager.activatePage(originId);
+        manager.closePage(compositeId);
+      }, { originId: origin.id, compositeId: compositePageId });
+      await page.waitForFunction(({ firstImage }) => window.viewer.currentGridImages[0] === firstImage, origin);
+      return { originCount: after.count, restoredCompositeImage: outputImage };
+    } finally {
+      releaseOutput();
+      await page.unroute(isMockRequest, mockCompositeRequest);
+    }
+  }
+
+  await record('composite-render-tab-switch', 'Composite 결과 폴더 조회 중 탭 전환',
+    () => checkCompositeRenderTabSwitch({ measure: false }));
+  await record('measure-composite-render-tab-switch-colors', 'Measure Composite 색상 조회 중 탭 전환',
+    () => checkCompositeRenderTabSwitch({ measure: true, delayColors: true }));
+  await record('measure-composite-render-tab-switch-folder', 'Measure Composite 결과 폴더 조회 중 탭 전환',
+    () => checkCompositeRenderTabSwitch({ measure: true }));
+
   await record('41,42,45,47,48,56', 'Composite / Measure 안정성 / toast / color modal / grid restore', async () => {
     removeCompositeInputCacheDir();
     const compositeInputCacheBefore = getCompositeInputCacheState();
